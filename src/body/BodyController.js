@@ -277,7 +277,7 @@ class BodyController{
 
             let b = bones[ arm.loc.idx.wrist ].parent;
             arm._wristBeforeFixParentsQuat.set(0,0,0,1);
-            while( b.isBone && b != bones[ arm.loc.idx.shoulder ].parent ){
+            while( b.isBone ){
                 arm._wristBeforeFixParentsQuat.premultiply(b.quaternion);
                 b = b.parent;
             }
@@ -291,15 +291,23 @@ class BodyController{
         // if ( !this.bodyMovement.transition && !this.right.needsUpdate && !this.left.needsUpdate && !this.handConstellation.transition ){ 
         //     return;
         // }
-        
-        
+        // this.skeleton.pose(); // remove this line, I was just testing things. This should not be here at all
+        this.skeleton.pose(); // TODO NEED TO MOVE THIS
+
+        this.preBodyNeckQuat = new THREE.Quaternion(0,0,0,1);
+        let bone = this.skeleton.bones[ this.config.boneMap["Neck"]];
+        while (bone && bone.isBone){
+            this.preBodyNeckQuat.premultiply(bone.quaternion);
+            bone = bone.parent;
+        }
+
         this.bodyMovement.forceBindPose();
         
         this._updatePreBody( dt, this.right );
         this._updatePreBody( dt, this.left );
         
         this.bodyMovement.update( dt, 0, 0, 0 );
-        
+
         this._updateArmPostBody( dt, this.right );
         this._updateArmPostBody( dt, this.left );
         
@@ -322,35 +330,115 @@ class BodyController{
 
         // if only location body and motions. Do only 1 ik per arm
         this.right.locUpdatePoint.add( this.right.loc.cur );
-        this.right.ikSolver.reachTarget( this.right.locUpdatePoint, this.right.elbowRaise.curValue, this.right.shoulderRaise.curValue, this.right.shoulderHunch.curValue, true ); // ik + aesthetics
-
         this.left.locUpdatePoint.add( this.left.loc.cur );
+
+        this.right.ikSolver.reachTarget( this.right.locUpdatePoint, this.right.elbowRaise.curValue, this.right.shoulderRaise.curValue, this.right.shoulderHunch.curValue, true ); // ik + aesthetics
         this.left.ikSolver.reachTarget( this.left.locUpdatePoint, this.left.elbowRaise.curValue, this.left.shoulderRaise.curValue, this.left.shoulderHunch.curValue, true ); // ik + aesthetics
     
-        this._fixArmQuats( this.right, true );   
+        // this._fixArmQuats( this.right, true );
+        // this._fixArmQuats( this.left, true );
+        this._humanizerBody(dt); // update body extra rotations but do not apply
+        this._humanizerBodyApply(); // apply from previous frame so arms, handconstellation and ik work 
+
+
+        this.right.ikSolver.reachTarget( this.right.locUpdatePoint, this.right.elbowRaise.curValue, this.right.shoulderRaise.curValue, this.right.shoulderHunch.curValue, true ); // ik + aesthetics
+        this.left.ikSolver.reachTarget( this.left.locUpdatePoint, this.left.elbowRaise.curValue, this.left.shoulderRaise.curValue, this.left.shoulderHunch.curValue, true ); // ik + aesthetics
+        this._fixArmQuats( this.right, true );
         this._fixArmQuats( this.left, true );
 
-        this._humanizerBody(dt);
+        
     }
     
-    
+    _humanizerArm(dt){
+        return;
+        if ( !this.humanizerArmParams ){
+            this.humanizerArmParams = {};
+            this.humanizerArmParams.bodyOffset = [0,0,0]; // tilt_fb, tilt_lr, rotate_lr
+            this.humanizerArmParams.wristSpeeds = [new THREE.Vector3(0,0,0), new THREE.Vector3(0,0,0)]; // right left
+            this.humanizerArmParams.wristPos = [new THREE.Vector3(0,0,0), new THREE.Vector3(0,0,0)]; // right left
+
+            window.maxAcceleration = 15;
+            window.speedReduction = 20;
+            window.overshootAngle =  Math.cos(60*Math.PI/180);
+        }
+
+        let rightSpeed = new THREE.Vector3();
+        let leftSpeed = new THREE.Vector3();
+
+        rightSpeed.subVectors( this.right.locUpdatePoint, this.humanizerArmParams.wristPos[0] ).divideScalar( dt + 0.00001 );
+        leftSpeed.subVectors( this.left.locUpdatePoint, this.humanizerArmParams.wristPos[1] ).divideScalar( dt + 0.00001 );
+
+
+        let rightOvershoot = rightSpeed.clone().normalize().dot(this.humanizerArmParams.wristSpeeds[0].clone().normalize()); // following path >0,    overshooting < 0
+        rightOvershoot = -Math.min(rightOvershoot - window.overshootAngle, 0) / (1+window.overshootAngle);
+        let leftOvershoot = leftSpeed.clone().normalize().dot(this.humanizerArmParams.wristSpeeds[1].clone().normalize()); // following path >0,    overshooting < 0
+        leftOvershoot = -Math.min(leftOvershoot - window.overshootAngle, 0) / (1+window.overshootAngle);
+        
+        let lenRSpeed = rightSpeed.length();
+        let lenLSpeed = leftSpeed.length();
+        if ( lenRSpeed > 0.00001){
+            let srclensped = this.humanizerArmParams.wristSpeeds[0].length();
+            this.humanizerArmParams.wristSpeeds[0].multiplyScalar( Math.max(0, srclensped - (window.speedReduction*rightOvershoot*dt)) / srclensped);
+            rightSpeed.multiplyScalar( Math.max(0, lenRSpeed - (window.speedReduction*rightOvershoot*dt)) / lenRSpeed);
+        }
+
+        if ( lenLSpeed > 0.00001){
+            let srclensped = this.humanizerArmParams.wristSpeeds[1].length();
+            this.humanizerArmParams.wristSpeeds[1].multiplyScalar( Math.max(0, srclensped - (window.speedReduction*leftOvershoot*dt)) / srclensped);
+            leftSpeed.multiplyScalar( Math.max(0, lenLSpeed - (window.speedReduction*leftOvershoot*dt)) / lenLSpeed);
+        }
+
+        let rightAcceleration = new THREE.Vector3();
+        let leftAcceleration = new THREE.Vector3();
+        rightAcceleration.subVectors( rightSpeed, this.humanizerArmParams.wristSpeeds[0] ).divideScalar( dt + 0.0001 );
+        leftAcceleration.subVectors( leftSpeed, this.humanizerArmParams.wristSpeeds[1] ).divideScalar( dt + 0.0001 );
+
+        let lenRightAcc = rightAcceleration.length();
+        let lenLeftAcc = leftAcceleration.length();
+        if( lenRightAcc > window.maxAcceleration ){
+            rightAcceleration.divideScalar(lenRightAcc).multiplyScalar(window.maxAcceleration);
+            rightSpeed.copy(this.humanizerArmParams.wristSpeeds[0]).addScaledVector( rightAcceleration, dt );
+            
+            this.right.locUpdatePoint.copy(this.humanizerArmParams.wristPos[0]);
+            this.right.locUpdatePoint.addScaledVector( rightSpeed, dt );
+
+        }
+        if( lenLeftAcc > window.maxAcceleration ){
+            leftAcceleration.divideScalar(lenLeftAcc).multiplyScalar(window.maxAcceleration);
+            leftSpeed.copy(this.humanizerArmParams.wristSpeeds[1]).addScaledVector( leftAcceleration, dt );
+            
+            this.left.locUpdatePoint.copy(this.humanizerArmParams.wristPos[1]);
+            this.left.locUpdatePoint.addScaledVector( leftSpeed, dt );
+        }
+
+        this.humanizerArmParams.wristPos[0].copy( this.right.locUpdatePoint );
+        this.humanizerArmParams.wristPos[1].copy( this.left.locUpdatePoint );
+
+       
+        this.humanizerArmParams.wristSpeeds[0].copy(rightSpeed);
+        this.humanizerArmParams.wristSpeeds[1].copy(leftSpeed);
+
+        // console.log(this.humanizerArmParams.wristPos[0], rightNormPos, this.humanizerArmParams.wristSpeeds[0], rightAcceleration, lenRightAcc )
+
+    }
     // executed after all instructions are computed
     _humanizerBody(dt){
-        if ( !this.testBodyOffset ){
-            this.testBodyOffset = [0,0,0]; //fb, lr, rotate
-            this.testArmSpeed = [new THREE.Vector3(0,0,0), new THREE.Vector3(0,0,0)];
-            this.testArmPrevPos = [new THREE.Vector3(0,0,0),new THREE.Vector3(0,0,0)];
-    
-            this.rootBindPos = new THREE.Vector3(0,0,0);
-            this.rootBindPosOffset = new THREE.Vector3(0,0,0);
-            let m4 = this.skeleton.boneInverses[0].clone().invert();
-            this.rootBindPos.setFromMatrixPosition(m4);
+        if ( !this.humanizerParams ){
+            this.humanizerParams = {};
+            this.humanizerParams.wristPosCombined = new THREE.Vector3(0,0,0);
 
-            window.frotElbow = 1; 
-            window.fforwSpeed = 1; 
-            window.frotSpeed = 1;
-            window.rootPosFactor = 0.0;
+            window.frotLatElbow = 40; 
+            window.frotForElbow = 10; 
+            window.frotSpeed = 1; //0.5;
+            window.fforwPos = 2;
+            window.fforwSpeed = 0.2; 
             window.applyInvert = true;
+        
+            this.humanizerParams.accVRot = 0;
+            this.humanizerParams.accVForw = 0;
+
+            window.damping = 10;
+            window.speed = new THREE.Vector3();
         }
 
         // update body offset
@@ -373,41 +461,57 @@ class BodyController{
         forward_dir.cross(lateral_dir).normalize();
         up_dir.crossVectors(forward_dir, lateral_dir);
 
-        // compute in which state the raw bodyMovement is 
-        let preResetBodyQuat = new THREE.Quaternion(0,0,0,1);
-        let bone = this.skeleton.bones[ this.config.boneMap["ShouldersUnion"]];
-        while (bone && bone.isBone){
-            preResetBodyQuat.premultiply(bone.quaternion);
-            bone = bone.parent;
-        }
-
-      
         let relbowdir = (new THREE.Vector3()).subVectors(er, ar).normalize();
         let lelbowdir = (new THREE.Vector3()).subVectors(el, al).normalize();
-        let rwristdir = (new THREE.Vector3()).subVectors(wr, ar).normalize();
-        let lwristdir = (new THREE.Vector3()).subVectors(wl, al).normalize();
+        let rwristdir = (new THREE.Vector3()).subVectors(wr, ar).divideScalar(this.right.loc.worldArmSize);
+        let lwristdir = (new THREE.Vector3()).subVectors(wl, al).divideScalar(this.left.loc.worldArmSize);
 
         let speed = new THREE.Vector3();
-        speed.addVectors(lwristdir, rwristdir).sub(this.testArmPrevPos[0]).divideScalar(dt + 0.00001);
-        this.testArmPrevPos[0].addVectors(lwristdir, rwristdir);
+        speed.addVectors(lwristdir, rwristdir).sub(this.humanizerParams.wristPosCombined).divideScalar(dt + 0.00001);
+        this.humanizerParams.wristPosCombined.addVectors(lwristdir, rwristdir);
 
-        this.testArmSpeed[0].multiplyScalar(0.99);
-        this.testArmSpeed[0].addScaledVector(speed, 0.01);
+      
+        // https://blog.pkh.me/p/41-fixing-the-iterative-damping-interpolation-in-video-games.html
+        window.speed.lerp(speed, 1- Math.exp(-dt*window.damping));
+        speed.copy(window.speed);
 
-        let vrot = 
-            relbowdir.dot(lateral_dir) * 20 * window.frotElbow +
-            lelbowdir.dot(lateral_dir) * 20 * window.frotElbow + 
-            this.testArmSpeed[0].dot(lateral_dir) * window.frotSpeed;
 
+        let dotLatElbowR = relbowdir.dot(lateral_dir);
+        let dotLatElbowL = lelbowdir.dot(lateral_dir);
+        let dotForElbowR = relbowdir.dot(forward_dir);
+        let dotForElbowL = lelbowdir.dot(forward_dir);
+        let dotLatSpeed = speed.dot(lateral_dir)* window.frotSpeed;
+
+              
+        let vRotRight = 
+            Math.abs(dotLatElbowR*dotLatElbowR) * (dotLatElbowR > 0 ? 1 : -0.25) * window.frotLatElbow +
+            Math.abs(dotForElbowR*dotForElbowR*dotForElbowR) * (dotForElbowR > 0 ? 1 : -0.25) * window.frotForElbow;
+        
+        let vRotLeft = 
+            Math.abs(dotLatElbowL*dotLatElbowL) * (dotLatElbowL < 0 ? -1 : 0.25) * window.frotLatElbow + 
+            Math.abs(dotForElbowL*dotForElbowL*dotForElbowL) * (dotForElbowL > 0 ? -1 : 0.25) * window.frotForElbow;        
+
+        let vrot =
+            vRotRight + 
+            vRotLeft +
+            Math.min(2, Math.max(-2, (-1)*dotLatSpeed*dotLatSpeed*Math.sign(dotLatSpeed) ) );
+
+            
+        let dotForWrists = this.humanizerParams.wristPosCombined.dot(forward_dir) * window.fforwPos / 2;
+        let dotUpSpeed = speed.dot(up_dir) * window.fforwSpeed;
         let vforw = 
-            this.testArmSpeed[0].dot(up_dir) * 2 * window.fforwSpeed;
-
-        this.testBodyOffset[2] = vrot;
-        this.testBodyOffset[0] = vforw;
+            dotForWrists * dotForWrists * dotForWrists +
+            Math.min(2, Math.max(-2, (-1) * dotUpSpeed * dotUpSpeed * Math.sign(dotUpSpeed) ));
 
 
+        this.humanizerParams.accVRot = vrot;
+        this.humanizerParams.accVForw = vforw;
+    }
+
+    _humanizerBodyApply(){
+        // commit rotations to avatar
         let bodyQuat = new THREE.Quaternion(0,0,0,1);
-        bone = this.skeleton.bones[ this.config.boneMap["ShouldersUnion"]];
+        let bone = this.skeleton.bones[ this.config.boneMap["ShouldersUnion"]];
         while (bone && bone.isBone){
             bodyQuat.premultiply(bone.quaternion);
             bone = bone.parent;
@@ -415,7 +519,7 @@ class BodyController{
 
         // recompute current body movement taking into account the new offsets. Offset could be manually computed instead of using bodyMovement
         this.bodyMovement.forceBindPose();
-        this.bodyMovement.update( 0, this.testBodyOffset[2] * Math.PI/180 , this.testBodyOffset[0] * Math.PI/180 , this.testBodyOffset[1] * Math.PI/180  );
+        this.bodyMovement.update( 0, this.humanizerParams.accVRot * Math.PI/180, this.humanizerParams.accVForw * Math.PI/180, 0  );
         
         // Body changed. Wrists should be in the same location as with the raw BodyMovement. Offset rotation needs to be subtracted from shoulders
         // Assuming ShouldersUnion is the parent of Shoulders (which is not necessarily true for all avatars)
@@ -425,63 +529,23 @@ class BodyController{
             postBodyQuat.premultiply(bone.quaternion);
             bone = bone.parent;
         }
-        let offsetQuatArms = postBodyQuat.clone().premultiply(bodyQuat.invert());
-        offsetQuatArms.invert();
-        let offsetQuatNeck = postBodyQuat.clone().premultiply(preResetBodyQuat.invert());
-        offsetQuatNeck.invert();
-        if  (window.applyinvert){
-            this.skeleton.bones[ this.config.boneMap["LShoulder"]].quaternion.premultiply(offsetQuatArms);
-            this.skeleton.bones[ this.config.boneMap["RShoulder"]].quaternion.premultiply(offsetQuatArms);
-            this.skeleton.bones[ this.config.boneMap["Neck"]].quaternion.premultiply(offsetQuatNeck);
+        let offsetQuatShouldersUnion = postBodyQuat.clone().premultiply(bodyQuat.invert());
+        offsetQuatShouldersUnion.invert();
+
+        postBodyQuat = new THREE.Quaternion(0,0,0,1);
+        bone = this.skeleton.bones[ this.config.boneMap["Neck"]];
+        while (bone && bone.isBone){
+            postBodyQuat.premultiply(bone.quaternion);
+            bone = bone.parent;
         }
+        let offsetQuatShouldersUnionNeck = postBodyQuat.clone().premultiply(this.preBodyNeckQuat.invert());
+        offsetQuatShouldersUnionNeck.invert();
 
-        // change hip location
-        this.rootBindPosOffset.multiplyScalar(0.99);
-        this.rootBindPosOffset.add( speed.multiplyScalar(window.rootPosFactor));
-        this.rootBindPosOffset.y *= 0.1;
-        let root = this.skeleton.bones[0];
-        root.position.copy(this.rootBindPos);
-   
-        root.updateWorldMatrix(true);
-        let parentm4 = root.parent.matrixWorld.clone();
-        parentm4.setPosition(0,0,0).invert();
-        let localRootoffset = this.rootBindPosOffset.clone().applyMatrix4( parentm4 ); // offset is in root coordinates
-
-        this._humanizerLegThing( localRootoffset, 57, 59 );
-        this._humanizerLegThing( localRootoffset, 62, 64 );
-
-        root.position.add(localRootoffset);
-    }
-
-    _humanizerLegThing( localOffset, legidx, heelidx ){
-        let mheel = this.skeleton.boneInverses[heelidx].clone().invert();
-        let mleg = this.skeleton.boneInverses[legidx].clone().invert();
-        let legPos = new THREE.Vector3(); 
-        let legMovedPos = new THREE.Vector3(); 
-        let heelPos = new THREE.Vector3(); 
-        heelPos.setFromMatrixPosition(mheel);
-        legPos.setFromMatrixPosition(mleg);
-        legMovedPos.copy(legPos).add(localOffset);
-        
-        let orDir= new THREE.Vector3();
-        let trgDir= new THREE.Vector3();
-        orDir.subVectors(heelPos, legPos).normalize();
-        trgDir.subVectors(heelPos, legMovedPos).normalize();
-
-        let q = new THREE.Quaternion();
-        q.setFromUnitVectors(orDir, trgDir);
-
-        let mlleg = this.skeleton.boneInverses[0].clone().multiply(mleg);
-        let mroot = this.skeleton.boneInverses[0].clone().invert();
-        
-        let qroot = new THREE.Quaternion(); 
-        mroot.decompose(new THREE.Vector3(), qroot, new THREE.Vector3());
-        let qleg = new THREE.Quaternion(); 
-        mlleg.decompose(new THREE.Vector3(), qleg, new THREE.Vector3());
-
-        q.multiply(qroot).premultiply(qroot.invert()).multiply(qleg);
-
-        this.skeleton.bones[legidx].quaternion.copy(q);        
+        if  (window.applyInvert){
+            this.skeleton.bones[ this.config.boneMap["LShoulder"] ].quaternion.premultiply(offsetQuatShouldersUnion);
+            this.skeleton.bones[ this.config.boneMap["RShoulder"] ].quaternion.premultiply(offsetQuatShouldersUnion);
+            this.skeleton.bones[ this.config.boneMap["Neck"] ].quaternion.premultiply(offsetQuatShouldersUnionNeck);
+        }
     }
 
 
@@ -491,7 +555,7 @@ class BodyController{
     */
     _fixArmQuats( arm, fixForearm = false ){
         let q0 = this._tempQ_0;
-        let q1 = this._tempQ_1;
+        this._tempQ_1;
         let bones = this.skeleton.bones;
         let fa = arm.extfidirPalmor.twistAxisForearm;       // forearm axis
         let fq = arm.extfidirPalmor.forearmBone.quaternion; // forearm quat
@@ -508,7 +572,8 @@ class BodyController{
             // loop: generalise for any bone structure. Can be extended until root (hips) if needed  
             let b = bones[ arm.loc.idx.wrist ].parent;
             q0.set(0,0,0,1);
-            while( b.isBone && b != bones[ arm.loc.idx.shoulder ].parent ){
+            // while( b.isBone && b != bones[ arm.loc.idx.shoulder ].parent ){
+            while( b.isBone ){
                 q0.premultiply(b.quaternion);
                 b = b.parent;
             }
@@ -540,6 +605,7 @@ class BodyController{
         fq.multiply( q0 ); // forearm
         wq.premultiply( q0.invert() ); // wrist did not know about this twist, undo it
     }
+
 
     _newGestureArm( bml, arm, symmetry = E_FLAG_SYMMETRY_NONE ){
         if ( bml.locationBodyArm ){ // when location change, cut directed and circular motions
