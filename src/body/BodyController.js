@@ -291,9 +291,9 @@ class BodyController{
         // if ( !this.bodyMovement.transition && !this.right.needsUpdate && !this.left.needsUpdate && !this.handConstellation.transition ){ 
         //     return;
         // }
-        // this.skeleton.pose(); // remove this line, I was just testing things. This should not be here at all
-        this.skeleton.pose(); // TODO NEED TO MOVE THIS
-
+        
+        // this.skeleton.pose(); // TODO, this might be necessary to reset children of ShoulderUnion for a correct reset when doing humanizerbody. Quaternions could be precomputed
+        
         this.preBodyNeckQuat = new THREE.Quaternion(0,0,0,1);
         let bone = this.skeleton.bones[ this.config.boneMap["Neck"]];
         while (bone && bone.isBone){
@@ -346,7 +346,6 @@ class BodyController{
         this._fixArmQuats( this.right, true );
         this._fixArmQuats( this.left, true );
 
-        
     }
     
     _humanizerArm(dt){
@@ -432,6 +431,8 @@ class BodyController{
             window.frotSpeed = 1; //0.5;
             window.fforwPos = 2;
             window.fforwSpeed = 0.2; 
+            window.fforwNoise = 0.02;
+            window.fforwNoiseMaxAngle = 2;
             window.applyInvert = true;
         
             this.humanizerParams.accVRot = 0;
@@ -439,6 +440,61 @@ class BodyController{
 
             window.damping = 10;
             window.speed = new THREE.Vector3();
+        }
+        
+        if( !window.testPerlinData){
+            window.testPerlinData = {
+                gradients: [-0.9662977762,0.03317109224,-0.7565740658,-0.5780645254,-0.5294255769,-0.1862941574,-0.5210469429,-0.628531652,0.4461007155,0.4314764308,-0.9203655247,-0.8996077116,0.683519845,-0.8278205991,-0.4888537938,0.8393797821,-0.5134105715,-0.2805266822,-0.6775420058,0.2315228677,-0.364869834,0.04611284772,-0.5823323529,0.9865640178,0.3561250213,-0.1930721665,-0.3807334061,0.5289868793,0.6444553423,0.5556769685,0.6512146895,-0.6373041638,0.9655163232,-0.58235152,-0.5949705141,0.3524384018,0.5179365885,0.6375698735,0.1292673742,0.2331970706],
+                deltaTimePerNode: 1,
+
+                generateNoise: function(numNodes){
+                    this.gradients.length = [];
+                    for( let i =0; i < numNodes; ++i){
+                        this.gradients.push( Math.random() * 2 - 1 );
+                    }
+                    // this.gradients= [0.6630436134,0.04274543191,-0.5181037583, -0.14021685396569472];
+                },
+
+                fromLinearToPingPong: function(linearIdx){
+                    let loopi = Math.floor(linearIdx / this.gradients.length);
+                    let ppidx = linearIdx % this.gradients.length;
+                    if ( loopi % 2 == 1){ // moving from end to start in the gradients
+                        ppidx = (this.gradients.length-1)-ppidx;
+                    }
+                    return ppidx;
+                },
+
+                smootherstep: function(t){
+                    return 6*t**5 - 15*t**4 + 10*t**3;
+                },
+
+                sampleTime: function(time){
+                    // inspired from https://observablehq.com/@bensimonds/perlin-noise
+                    // inspired from https://joeiddon.github.io/projects/javascript/perlin.html
+                    
+                    let locf = time / this.deltaTimePerNode; // normalize time to float bin indices
+                    let loci = Math.trunc(locf); // convert float to int bin indices
+
+                    let lowToken = loci % this.gradients.length;
+                    let highToken = (loci+1) % this.gradients.length;
+
+                    let interpF = locf-loci; // get interpolation factor. Simply remove int from float bin index
+
+                    let lowV = this.gradients[lowToken];
+                    let highV = this.gradients[highToken];
+
+                    let dotLow = lowV;//* interpF;
+                    let dotHigh = highV;//* (interpF-1);
+
+                    let f = this.smootherstep(interpF);
+                    return dotLow * (1-f) + dotHigh * (f);
+                }
+            };
+            // window.testPerlinData.generateNoise(40);
+            window.testPerlinData.deltaTimePerNode = 1;
+            window.testPerlinData.elapsedTime = 0;
+            window.testPerlinData.acc = 0;
+
         }
 
         // update body offset
@@ -472,7 +528,8 @@ class BodyController{
 
       
         // https://blog.pkh.me/p/41-fixing-the-iterative-damping-interpolation-in-video-games.html
-        window.speed.lerp(speed, 1- Math.exp(-dt*window.damping));
+        let dampingRate = Math.exp(-dt*window.damping);
+        window.speed.lerp(speed, 1- dampingRate);
         speed.copy(window.speed);
 
 
@@ -496,12 +553,24 @@ class BodyController{
             vRotLeft +
             Math.min(2, Math.max(-2, (-1)*dotLatSpeed*dotLatSpeed*Math.sign(dotLatSpeed) ) );
 
+        
             
+        window.elapsedTime += dt;
+        let pnoise = window.testPerlinData.sampleTime( window.testPerlinData.elapsedTime );
+
         let dotForWrists = this.humanizerParams.wristPosCombined.dot(forward_dir) * window.fforwPos / 2;
         let dotUpSpeed = speed.dot(up_dir) * window.fforwSpeed;
+        
+        let vrotSpeed = (vrot-this.humanizerParams.accVRot) / (dt+0.00001);
+        vrotSpeed = window.testPerlinData.acc * dampingRate + vrotSpeed * (1-dampingRate);
+        window.testPerlinData.acc = vrotSpeed;
+        vrotSpeed = Math.min(1, Math.max(-1, vrotSpeed * window.fforwNoise ) );
+        let vforwNoise = pnoise * vrotSpeed;
+
         let vforw = 
             dotForWrists * dotForWrists * dotForWrists +
-            Math.min(2, Math.max(-2, (-1) * dotUpSpeed * dotUpSpeed * Math.sign(dotUpSpeed) ));
+            Math.min(2, Math.max(-2, (-1) * dotUpSpeed * dotUpSpeed * Math.sign(dotUpSpeed) )) + 
+            window.fforwNoiseMaxAngle * vforwNoise;//*vforwNoise*Math.sign(vforwNoise);
 
 
         this.humanizerParams.accVRot = vrot;

@@ -1294,7 +1294,7 @@ function simpleMotionParser( xml, start, hand, symmetry, signSpeed, signGeneralI
         let startDirection = stringToDirection( attributes.start, null, 0 );
         
         if ( startDirection[0]*startDirection[0] + startDirection[1]*startDirection[1] + startDirection[2]*startDirection[2] < 0.0000001 ) { result.startAngle = 0; }
-        else{ 
+        else { 
             // up means do not offset. right means offset clockwise. left means offset anticlockwise  
             result.startAngle = Math.atan2( startDirection[0], startDirection[1] ) * 180 / Math.PI;
             if (  typeof( result.axis ) == "string" && result.axis.includes("i") ){
@@ -1316,7 +1316,7 @@ function simpleMotionParser( xml, start, hand, symmetry, signSpeed, signGeneralI
         if ( attributes.clockplus == "true" ){ clockplus++; }
         if ( attributes.second_clockplus == "true" ){ clockplus++; }
         if ( clockplus ){ 
-            result.cycles += 360 * clockplus * Math.sign(result.cycles) ;
+            result.cycles += clockplus * Math.sign(result.cycles) ;
         } 
 
         if ( attributes.zigzag_style == "wavy" || attributes.zigzag_style == "zigzag" ){ 
@@ -1348,7 +1348,7 @@ function simpleMotionParser( xml, start, hand, symmetry, signSpeed, signGeneralI
         // wait for a 180º of phase between hands (even if angles are shorter than 180)
         if ( hand == "BOTH" && signGeneralInfo.outofphase ){ 
             let resultOutOfPhase = JSON.parse( JSON.stringify( result ) );
-            let timeTo180 = 90 * duration / Math.abs( result.endAngle - result.startAngle ); // how much timet would need to move 180º
+            let timeTo180 = 90 * duration / ((result.cycles + 0.0001)*360); // how much timet would need to move 180º
             resultOutOfPhase.start += timeTo180;
             resultOutOfPhase.attackPeak += timeTo180;
             resultOutOfPhase.hand = signGeneralInfo.nonDomHand;

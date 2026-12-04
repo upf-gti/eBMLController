@@ -173,19 +173,25 @@ class HandConstellation {
     cancelArm( arm = "R" ){
         if ( arm == "B" ){ this.activeArmsFlag = 0x00 }
         if ( arm == "R"){ 
-            this.activeArmsFlag &= ( this.srcCurOffset == this.curOffsetR ) ? (~0x01) : (~0x02); 
+            this.activeArmsFlag &= ( this.srcCurOffset == this.curOffsetR ) ? (~0x01) : (~0x02); // if this hand == "dominant", deactivate dominant flag
             this.prevOffsetR.set(0,0,0); 
             this.curOffsetR.set(0,0,0); 
-            this.peakOffsetR.set(0,0,0);
+            // this.peakOffsetR.set(0,0,0);
         }
         else if ( arm == "L"){ 
-            this.activeArmsFlag &= ( this.srcCurOffset == this.curOffsetL ) ? (~0x01) : (~0x02); 
+            this.activeArmsFlag &= ( this.srcCurOffset == this.curOffsetL ) ? (-2) : (-3); 
             this.prevOffsetL.set(0,0,0); 
             this.curOffsetL.set(0,0,0); 
-            this.peakOffsetL.set(0,0,0);
+            // this.peakOffsetL.set(0,0,0);
         }
 
         if ( !this.activeArmsFlag ){ this.reset(); }
+        else {
+            this.keepUpdatingContact = false; 
+            this.peakUpdated = true;
+            this.peakOffsetL.copy( this.curOffsetL );
+            this.peakOffsetR.copy( this.curOffsetR );
+        }
     }
 
 
