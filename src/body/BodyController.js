@@ -332,6 +332,8 @@ class BodyController{
         this.right.locUpdatePoint.add( this.right.loc.cur );
         this.left.locUpdatePoint.add( this.left.loc.cur );
 
+        this._humanizerArm(dt);
+
         this.right.ikSolver.reachTarget( this.right.locUpdatePoint, this.right.elbowRaise.curValue, this.right.shoulderRaise.curValue, this.right.shoulderHunch.curValue, true ); // ik + aesthetics
         this.left.ikSolver.reachTarget( this.left.locUpdatePoint, this.left.elbowRaise.curValue, this.left.shoulderRaise.curValue, this.left.shoulderHunch.curValue, true ); // ik + aesthetics
     
@@ -349,75 +351,45 @@ class BodyController{
     }
     
     _humanizerArm(dt){
-        return;
-        if ( !this.humanizerArmParams ){
+        if (!this.humanizerArmParams){
             this.humanizerArmParams = {};
-            this.humanizerArmParams.bodyOffset = [0,0,0]; // tilt_fb, tilt_lr, rotate_lr
-            this.humanizerArmParams.wristSpeeds = [new THREE.Vector3(0,0,0), new THREE.Vector3(0,0,0)]; // right left
-            this.humanizerArmParams.wristPos = [new THREE.Vector3(0,0,0), new THREE.Vector3(0,0,0)]; // right left
+            this.humanizerArmParams.rightPos = new THREE.Vector3(0,0,0);
+            this.humanizerArmParams.leftPos = new THREE.Vector3(0,0,0);
 
-            window.maxAcceleration = 15;
-            window.speedReduction = 20;
-            window.overshootAngle =  Math.cos(60*Math.PI/180);
+            this.humanizerArmParams.rightSpeed = new THREE.Vector3(0,0,0);
+            this.humanizerArmParams.leftSpeed = new THREE.Vector3(0,0,0);
+            window.armDamping = 12;
         }
+
+        if (dt < 0.0001){ return; }
+
+        let dampingRate = Math.exp(-dt*window.armDamping);
+
+        // this.right.locUpdatePoint.lerp(this.humanizerArmParams.right, dampingRate);
+        // this.left.locUpdatePoint.lerp(this.humanizerArmParams.left, dampingRate);
+
+        // this.humanizerArmParams.rightPos.copy(this.right.locUpdatePoint);
+        // this.humanizerArmParams.leftPos.copy(this.left.locUpdatePoint);
 
         let rightSpeed = new THREE.Vector3();
         let leftSpeed = new THREE.Vector3();
+        rightSpeed.subVectors(this.right.locUpdatePoint, this.humanizerArmParams.rightPos).divideScalar(dt);
+        leftSpeed.subVectors(this.left.locUpdatePoint, this.humanizerArmParams.leftPos).divideScalar(dt);
 
-        rightSpeed.subVectors( this.right.locUpdatePoint, this.humanizerArmParams.wristPos[0] ).divideScalar( dt + 0.00001 );
-        leftSpeed.subVectors( this.left.locUpdatePoint, this.humanizerArmParams.wristPos[1] ).divideScalar( dt + 0.00001 );
+        rightSpeed.lerp(this.humanizerArmParams.rightSpeed, dampingRate);
+        leftSpeed.lerp(this.humanizerArmParams.leftSpeed, dampingRate);
 
+        rightSpeed.multiplyScalar(dt);
+        leftSpeed.multiplyScalar(dt);
 
-        let rightOvershoot = rightSpeed.clone().normalize().dot(this.humanizerArmParams.wristSpeeds[0].clone().normalize()); // following path >0,    overshooting < 0
-        rightOvershoot = -Math.min(rightOvershoot - window.overshootAngle, 0) / (1+window.overshootAngle);
-        let leftOvershoot = leftSpeed.clone().normalize().dot(this.humanizerArmParams.wristSpeeds[1].clone().normalize()); // following path >0,    overshooting < 0
-        leftOvershoot = -Math.min(leftOvershoot - window.overshootAngle, 0) / (1+window.overshootAngle);
-        
-        let lenRSpeed = rightSpeed.length();
-        let lenLSpeed = leftSpeed.length();
-        if ( lenRSpeed > 0.00001){
-            let srclensped = this.humanizerArmParams.wristSpeeds[0].length();
-            this.humanizerArmParams.wristSpeeds[0].multiplyScalar( Math.max(0, srclensped - (window.speedReduction*rightOvershoot*dt)) / srclensped);
-            rightSpeed.multiplyScalar( Math.max(0, lenRSpeed - (window.speedReduction*rightOvershoot*dt)) / lenRSpeed);
-        }
+        this.humanizerArmParams.rightSpeed.copy(rightSpeed);
+        this.humanizerArmParams.leftSpeed.copy(leftSpeed);
 
-        if ( lenLSpeed > 0.00001){
-            let srclensped = this.humanizerArmParams.wristSpeeds[1].length();
-            this.humanizerArmParams.wristSpeeds[1].multiplyScalar( Math.max(0, srclensped - (window.speedReduction*leftOvershoot*dt)) / srclensped);
-            leftSpeed.multiplyScalar( Math.max(0, lenLSpeed - (window.speedReduction*leftOvershoot*dt)) / lenLSpeed);
-        }
+        this.right.locUpdatePoint.copy(this.humanizerArmParams.rightPos).add(rightSpeed);
+        this.left.locUpdatePoint.copy(this.humanizerArmParams.leftPos).add(leftSpeed);
 
-        let rightAcceleration = new THREE.Vector3();
-        let leftAcceleration = new THREE.Vector3();
-        rightAcceleration.subVectors( rightSpeed, this.humanizerArmParams.wristSpeeds[0] ).divideScalar( dt + 0.0001 );
-        leftAcceleration.subVectors( leftSpeed, this.humanizerArmParams.wristSpeeds[1] ).divideScalar( dt + 0.0001 );
-
-        let lenRightAcc = rightAcceleration.length();
-        let lenLeftAcc = leftAcceleration.length();
-        if( lenRightAcc > window.maxAcceleration ){
-            rightAcceleration.divideScalar(lenRightAcc).multiplyScalar(window.maxAcceleration);
-            rightSpeed.copy(this.humanizerArmParams.wristSpeeds[0]).addScaledVector( rightAcceleration, dt );
-            
-            this.right.locUpdatePoint.copy(this.humanizerArmParams.wristPos[0]);
-            this.right.locUpdatePoint.addScaledVector( rightSpeed, dt );
-
-        }
-        if( lenLeftAcc > window.maxAcceleration ){
-            leftAcceleration.divideScalar(lenLeftAcc).multiplyScalar(window.maxAcceleration);
-            leftSpeed.copy(this.humanizerArmParams.wristSpeeds[1]).addScaledVector( leftAcceleration, dt );
-            
-            this.left.locUpdatePoint.copy(this.humanizerArmParams.wristPos[1]);
-            this.left.locUpdatePoint.addScaledVector( leftSpeed, dt );
-        }
-
-        this.humanizerArmParams.wristPos[0].copy( this.right.locUpdatePoint );
-        this.humanizerArmParams.wristPos[1].copy( this.left.locUpdatePoint );
-
-       
-        this.humanizerArmParams.wristSpeeds[0].copy(rightSpeed);
-        this.humanizerArmParams.wristSpeeds[1].copy(leftSpeed);
-
-        // console.log(this.humanizerArmParams.wristPos[0], rightNormPos, this.humanizerArmParams.wristSpeeds[0], rightAcceleration, lenRightAcc )
+        this.humanizerArmParams.rightPos.copy(this.right.locUpdatePoint);
+        this.humanizerArmParams.leftPos.copy(this.left.locUpdatePoint);
 
     }
     // executed after all instructions are computed
@@ -433,11 +405,15 @@ class BodyController{
             window.fforwSpeed = 0.2; 
             window.fforwNoise = 0.02;
             window.fforwNoiseMaxAngle = 2;
+            window.ftiltNoiseMaxAngle = 0.5;
             window.applyInvert = true;
         
             this.humanizerParams.accVRot = 0;
             this.humanizerParams.accVForw = 0;
+            this.humanizerParams.accVTilt = 0;
 
+
+            window.tiltdamping = 3;
             window.damping = 10;
             window.speed = new THREE.Vector3();
         }
@@ -573,8 +549,16 @@ class BodyController{
             window.fforwNoiseMaxAngle * vforwNoise;//*vforwNoise*Math.sign(vforwNoise);
 
 
+        let tiltDampingRate = Math.exp(-dt*window.tiltdamping);
+        let pnoiseTilt = window.testPerlinData.sampleTime( window.testPerlinData.elapsedTime + window.testPerlinData.deltaTimePerNode*10 );
+        let vtiltNoise = pnoiseTilt * vrotSpeed;
+        let vtilt = 
+            Math.min(window.ftiltNoiseMaxAngle, Math.max(-window.ftiltNoiseMaxAngle, (-1)*dotLatSpeed*dotLatSpeed*Math.sign(dotLatSpeed) ) ) +
+            window.ftiltNoiseMaxAngle * vtiltNoise;
+
         this.humanizerParams.accVRot = vrot;
         this.humanizerParams.accVForw = vforw;
+        this.humanizerParams.accVTilt = vtilt * (1-tiltDampingRate) + this.humanizerParams.accVTilt * tiltDampingRate;
     }
 
     _humanizerBodyApply(){
@@ -588,7 +572,7 @@ class BodyController{
 
         // recompute current body movement taking into account the new offsets. Offset could be manually computed instead of using bodyMovement
         this.bodyMovement.forceBindPose();
-        this.bodyMovement.update( 0, this.humanizerParams.accVRot * Math.PI/180, this.humanizerParams.accVForw * Math.PI/180, 0  );
+        this.bodyMovement.update( 0, this.humanizerParams.accVRot * Math.PI/180, this.humanizerParams.accVForw * Math.PI/180, this.humanizerParams.accVTilt * Math.PI/180  );
         
         // Body changed. Wrists should be in the same location as with the raw BodyMovement. Offset rotation needs to be subtracted from shoulders
         // Assuming ShouldersUnion is the parent of Shoulders (which is not necessarily true for all avatars)
@@ -616,7 +600,6 @@ class BodyController{
             this.skeleton.bones[ this.config.boneMap["Neck"] ].quaternion.premultiply(offsetQuatShouldersUnionNeck);
         }
     }
-
 
     /* TODO
         do not take into account bind quats
